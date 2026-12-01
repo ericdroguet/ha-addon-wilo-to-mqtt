@@ -1,7 +1,7 @@
 name: Wilo to MQTT
-version: '0.1.5'
+version: '0.1.6'
 slug: wilo_to_mqtt
-description: Wilo Stratos strictly read-only extended diagnostics
+description: Wilo Stratos diagnostics; read-only by default, explicit one-shot IF memory sync
 arch: [aarch64, amd64, armv7]
 startup: application
 boot: manual
@@ -12,9 +12,13 @@ options:
   unit: 1
   interval: 10
   offset: 0
+  memorisation_id: 'off'
+  memorisation_consigne_brute: 0
 schema:
   host: str
   port: port
   unit: int(1,247)
   interval: int(10,300)
   offset: int(0,1)
+  memorisation_id: str
+  memorisation_consigne_brute: int(0,200)
