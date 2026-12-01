@@ -67,7 +67,7 @@ def mirror_local_settings_once(cfg):
     Wilo Automation, 2014-01-03, section 3.1, IF module 2097808.
     Enter RESET (HR300=4), store explicit nominal head in HR1, preserve HR40 and mirror IR10->HR42.
     IR400 varies with duty point and is not a reliable nominal local setpoint.
-    Keep RESET (local operation enabled; remote actuation blocked).
+    Restore MANUAL after synchronization to clear the bus timer warning.
     """
     token = cfg.get('memorisation_id', 'off').strip()
     if token == 'off' or not token:
@@ -91,7 +91,7 @@ def mirror_local_settings_once(cfg):
                              reg + cfg['offset'], function=fn)
     def write(reg, value):
         # Exact allowlist for this maintenance operation. No ON/OFF change.
-        if (reg == 1 and 1 <= value <= 200) or (reg == 42 and value == 4) or (reg == 300 and value == 4):
+        if (reg == 1 and 1 <= value <= 200) or (reg == 42 and value == 4) or (reg == 300 and value in (4, 5)):
             addr = reg + cfg['offset']
         else:
             raise ValueError('Ecriture interdite')
@@ -122,6 +122,13 @@ def mirror_local_settings_once(cfg):
             raise ValueError('Preconditions non remplies: MANUAL/RESET, delta-p-v, ON sans modification HR40')
         before = (read(3, 1), read(3, 42))
         print(f'Memorisation: avant HR1={before[0]}, HR42={before[1]}; cible {expected}, 4; HR40=9 conserve', flush=True)
+        if before == (expected, 4):
+            if initial == target:
+                write(300, 5)
+            if snapshot() != manual or (read(3, 1), read(3, 42)) != (expected, 4):
+                raise ValueError('Verification MANUAL en echec')
+            print('MANUAL confirme; HR1=129, HR42=4, HR40=9 preserves. Lecture seule.', flush=True)
+            return
         if initial == manual:
             write(300, 4)
         if snapshot() != target:
@@ -133,7 +140,10 @@ def mirror_local_settings_once(cfg):
                 write(reg, value)
         if snapshot() != target or (read(3, 1), read(3, 42)) != (expected, 4):
             raise ValueError('Verification finale en echec')
-        print('Memorisation verifiee: HR1 et HR42 synchronises, HR40 inchange, HR300=RESET (commande locale). Retour lecture seule. Verifier absence E54 et conservation apres arret naturel.', flush=True)
+        write(300, 5)
+        if snapshot() != manual or (read(3, 1), read(3, 42)) != (expected, 4):
+            raise ValueError('Verification MANUAL en echec')
+        print('Memorisation verifiee et MANUAL restaure; HR40 inchange. Lecture seule.', flush=True)
     except Exception as e:
         print(f'Memorisation interrompue (aucune relance automatique; HR300 et valeurs de demarrage eventuellement modifies; verifier ecran local): {e}', flush=True)
 
@@ -148,11 +158,11 @@ def main():
         if reason.is_failure: return
         client.publish(BASE+'/availability','offline',qos=1,retain=True)
         for key,name,category in [('probe','Registre diagnostic 700','diagnostic'),('errors','Erreurs consécutives','diagnostic')]:
-            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.7'}}
+            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.8'}}
             if key=='probe': payload.update(availability_topic=BASE+'/availability',expire_after=60)
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
         for key,name,fn,reg,unit,scale,invalid in DIAG:
-            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'availability_topic':BASE+'/'+key+'/availability','expire_after':max(90,cfg['interval']*4) if key in FAST else 600,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.7'}}
+            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'availability_topic':BASE+'/'+key+'/availability','expire_after':max(90,cfg['interval']*4) if key in FAST else 600,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.8'}}
             payload['entity_category']='diagnostic'
             if unit: payload['unit_of_measurement']=unit
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
