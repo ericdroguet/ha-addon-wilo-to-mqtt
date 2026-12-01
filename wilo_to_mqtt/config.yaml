@@ -1,7 +1,7 @@
 name: Wilo to MQTT
-version: '0.1.3'
+version: '0.1.4'
 slug: wilo_to_mqtt
-description: Wilo Stratos read-only extended diagnostics and explicit one-time local unlock
+description: Wilo Stratos strictly read-only extended diagnostics
 arch: [aarch64, amd64, armv7]
 startup: application
 boot: manual
@@ -12,13 +12,9 @@ options:
   unit: 1
   interval: 10
   offset: 0
-  unlock_local_once: false
-  enable_normal_run_once: false
 schema:
   host: str
   port: port
   unit: int(1,247)
   interval: int(10,300)
   offset: int(0,1)
-  unlock_local_once: bool
-  enable_normal_run_once: bool
