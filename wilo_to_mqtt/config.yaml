@@ -1,5 +1,5 @@
 name: Wilo to MQTT
-version: '0.1.7'
+version: '0.1.8'
 slug: wilo_to_mqtt
 description: Wilo Stratos diagnostics; read-only by default, explicit one-shot IF memory sync
 arch: [aarch64, amd64, armv7]
