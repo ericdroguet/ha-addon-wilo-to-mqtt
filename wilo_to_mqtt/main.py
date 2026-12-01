@@ -64,8 +64,9 @@ def read_register(host,port,unit,address,timeout=3,function=4,count=1):
         return int.from_bytes(pdu[2:],'big')
 def mirror_local_settings_once(cfg):
     """Explicit, one-shot Wilo IF startup-memory synchronization.
-    Wilo Modbus RTU 6.2.7.3.300: IR400->HR1, IR402->HR40, IR10->HR42.
-    Leave MANUAL (HR300=5) and the existing ON command untouched.
+    Wilo Automation, 2014-01-03, section 3.1, IF module 2097808.
+    Enter RESET (HR300=4), mirror IR400->HR1, IR402->HR40, IR10->HR42.
+    Keep RESET (local operation enabled; remote actuation blocked).
     """
     token = cfg.get('memorisation_id', 'off').strip()
     if token == 'off' or not token:
@@ -88,8 +89,8 @@ def mirror_local_settings_once(cfg):
         return read_register(cfg['host'], cfg['port'], cfg['unit'],
                              reg + cfg['offset'], function=fn)
     def write(reg, value):
-        # No writes to command, timer or any arbitrary register.
-        if (reg == 1 and 1 <= value <= 200) or (reg == 42 and value == 4):
+        # Exact allowlist for this maintenance operation. No ON/OFF change.
+        if (reg == 1 and 1 <= value <= 200) or (reg == 42 and value == 4) or (reg == 300 and value == 4):
             addr = reg + cfg['offset']
         else:
             raise ValueError('Ecriture interdite')
@@ -114,11 +115,17 @@ def mirror_local_settings_once(cfg):
         def snapshot():
             return (read(3, 300), read(4, 10), read(4, 400),
                     read(4, 402), read(3, 40))
-        target = (5, 4, expected, 9, 9)
-        if snapshot() != target or snapshot() != target:
-            raise ValueError('Preconditions non remplies: MANUAL, delta-p-v, consigne confirmee, ON sans modification HR40')
+        target = (4, 4, expected, 9, 9)
+        manual = (5, 4, expected, 9, 9)
+        initial = snapshot()
+        if initial not in (manual, target) or snapshot() != initial:
+            raise ValueError('Preconditions non remplies: MANUAL/RESET, delta-p-v, consigne confirmee, ON sans modification HR40')
         before = (read(3, 1), read(3, 42))
         print(f'Memorisation: avant HR1={before[0]}, HR42={before[1]}; cible {expected}, 4; HR40=9 conserve', flush=True)
+        if initial == manual:
+            write(300, 4)
+        if snapshot() != target:
+            raise ValueError('RESET non confirme ou parametres actifs modifies; abandon')
         for reg, value in ((1, expected), (42, 4)):
             if snapshot() != target:
                 raise ValueError('Reglage actif change pendant la memorisation')
@@ -126,9 +133,9 @@ def mirror_local_settings_once(cfg):
                 write(reg, value)
         if snapshot() != target or (read(3, 1), read(3, 42)) != (expected, 4):
             raise ValueError('Verification finale en echec')
-        print('Memorisation verifiee: HR1 et HR42 synchronises, HR40 et HR300 inchanges. Retour lecture seule.', flush=True)
+        print('Memorisation verifiee: HR1 et HR42 synchronises, HR40 inchange, HR300=RESET (commande locale). Retour lecture seule. Verifier absence E54 et conservation apres arret naturel.', flush=True)
     except Exception as e:
-        print(f'Memorisation interrompue (aucune relance automatique; valeurs eventuellement partiellement modifiees): {e}', flush=True)
+        print(f'Memorisation interrompue (aucune relance automatique; HR300 et valeurs de demarrage eventuellement modifies; verifier ecran local): {e}', flush=True)
 
 def main():
     cfg=json.load(open('/data/options.json'))
