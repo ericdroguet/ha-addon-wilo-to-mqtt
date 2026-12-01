@@ -62,8 +62,77 @@ def read_register(host,port,unit,address,timeout=3,function=4,count=1):
         if pdu[0]==function+128: raise ValueError(f'Modbus exception {pdu[1]}')
         if len(pdu)!=2+2*count or pdu[:2]!=bytes((function,2*count)): raise ValueError('Invalid response')
         return int.from_bytes(pdu[2:],'big')
+def mirror_local_settings_once(cfg):
+    """Explicit, one-shot Wilo IF startup-memory synchronization.
+    Wilo Modbus RTU 6.2.7.3.300: IR400->HR1, IR402->HR40, IR10->HR42.
+    Leave MANUAL (HR300=5) and the existing ON command untouched.
+    """
+    token = cfg.get('memorisation_id', 'off').strip()
+    if token == 'off' or not token:
+        return
+    import hashlib
+    marker = '/data/wilo_mirror_' + hashlib.sha256(token.encode()).hexdigest()
+    try:
+        # Consume BEFORE any access: no replay after crash, reboot or failure.
+        with open(marker, 'x') as out:
+            out.write('attempted\n')
+            out.flush()
+            os.fsync(out.fileno())
+    except FileExistsError:
+        print('Memorisation: demande deja consommee; lecture seule.', flush=True)
+        return
+    except OSError as e:
+        print(f'Memorisation refusee: impossible de journaliser: {e}', flush=True)
+        return
+    def read(fn, reg):
+        return read_register(cfg['host'], cfg['port'], cfg['unit'],
+                             reg + cfg['offset'], function=fn)
+    def write(reg, value):
+        # No writes to command, timer or any arbitrary register.
+        if (reg == 1 and 1 <= value <= 200) or (reg == 42 and value == 4):
+            addr = reg + cfg['offset']
+        else:
+            raise ValueError('Ecriture interdite')
+        request = struct.pack('>HHHBBHH', 1, 0, 6, cfg['unit'], 6, addr, value)
+        with socket.create_connection((cfg['host'], cfg['port']), 3) as sock:
+            sock.settimeout(3)
+            sock.sendall(request)
+            reply = b''
+            while len(reply) < len(request):
+                chunk = sock.recv(len(request) - len(reply))
+                if not chunk:
+                    raise ConnectionError('EOF')
+                reply += chunk
+            if reply != request:
+                raise ValueError('Reponse FC06 inattendue')
+        if read(3, reg) != value:
+            raise ValueError(f'HR{reg}: verification apres ecriture en echec')
+    try:
+        expected = int(cfg.get('memorisation_consigne_brute', 0))
+        if not 1 <= expected <= 200:
+            raise ValueError('Consigne brute explicite requise (IR400, pas la hauteur reelle)')
+        def snapshot():
+            return (read(3, 300), read(4, 10), read(4, 400),
+                    read(4, 402), read(3, 40))
+        target = (5, 4, expected, 9, 9)
+        if snapshot() != target or snapshot() != target:
+            raise ValueError('Preconditions non remplies: MANUAL, delta-p-v, consigne confirmee, ON sans modification HR40')
+        before = (read(3, 1), read(3, 42))
+        print(f'Memorisation: avant HR1={before[0]}, HR42={before[1]}; cible {expected}, 4; HR40=9 conserve', flush=True)
+        for reg, value in ((1, expected), (42, 4)):
+            if snapshot() != target:
+                raise ValueError('Reglage actif change pendant la memorisation')
+            if read(3, reg) != value:
+                write(reg, value)
+        if snapshot() != target or (read(3, 1), read(3, 42)) != (expected, 4):
+            raise ValueError('Verification finale en echec')
+        print('Memorisation verifiee: HR1 et HR42 synchronises, HR40 et HR300 inchanges. Retour lecture seule.', flush=True)
+    except Exception as e:
+        print(f'Memorisation interrompue (aucune relance automatique; valeurs eventuellement partiellement modifiees): {e}', flush=True)
+
 def main():
     cfg=json.load(open('/data/options.json'))
+    mirror_local_settings_once(cfg)
     req=urllib.request.Request('http://supervisor/services/mqtt',headers={'Authorization':'Bearer '+os.environ['SUPERVISOR_TOKEN']})
     broker=json.load(urllib.request.urlopen(req,timeout=10))['data']
     c=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id='wilo_circuit_c')
@@ -72,11 +141,11 @@ def main():
         if reason.is_failure: return
         client.publish(BASE+'/availability','offline',qos=1,retain=True)
         for key,name,category in [('probe','Registre diagnostic 700','diagnostic'),('errors','Erreurs consécutives','diagnostic')]:
-            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.5'}}
+            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.6'}}
             if key=='probe': payload.update(availability_topic=BASE+'/availability',expire_after=60)
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
         for key,name,fn,reg,unit,scale,invalid in DIAG:
-            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'availability_topic':BASE+'/'+key+'/availability','expire_after':max(90,cfg['interval']*4) if key in FAST else 600,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.5'}}
+            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'availability_topic':BASE+'/'+key+'/availability','expire_after':max(90,cfg['interval']*4) if key in FAST else 600,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.6'}}
             payload['entity_category']='diagnostic'
             if unit: payload['unit_of_measurement']=unit
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
