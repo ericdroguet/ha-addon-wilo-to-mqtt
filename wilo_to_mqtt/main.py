@@ -63,10 +63,54 @@ def unlock_local_once(cfg):
         if header+pdu!=request:
             raise ValueError('Réponse FC06 inattendue : '+pdu.hex())
         print('Commande locale MANUAL (registre 300=5) confirmée par FC06. Vérifier ON et consigne à la molette.',flush=True)
+def enable_normal_run_once(cfg):
+    """Explicit, single commissioning command. Never automatically retried."""
+    if not cfg.get('enable_normal_run_once', False):
+        return
+    if (cfg['host'], cfg['port'], cfg['unit'], cfg['offset']) != ('192.168.0.81', 502, 1, 0):
+        print('Autorisation de marche refusé : cible différente de la Wilo validée', flush=True)
+        return
+    marker=Path('/data/normal_run_attempted')
+    if marker.exists():
+        print('Autorisation de marche déjà tenté ; aucune réémission', flush=True)
+        return
+    # Confirm the existing input register and exact module software version 1.15.
+    if read_register(cfg['host'], cfg['port'], cfg['unit'], 700) != 271:
+        print('Autorisation de marche refusé : version module différente de 1.15', flush=True)
+        return
+    if read_register(cfg['host'],cfg['port'],cfg['unit'],300,function=3)!=5 or read_register(cfg['host'],cfg['port'],cfg['unit'],402)!=8 or read_register(cfg['host'],cfg['port'],cfg['unit'],404)!=1:
+        print('Autorisation refusée : état différent du diagnostic attendu',flush=True)
+        return
+    # Normal ON, not override, preserve all other settings.
+    request=struct.pack('>HHHBBHH', 2, 0, 6, 1, 6, 40, 9)
+    with socket.create_connection((cfg['host'],cfg['port']),3) as s:
+        s.settimeout(3)
+        # Persist before send: uncertain replies cannot cause a repeated write.
+        with marker.open('x') as f:
+            f.write('attempted\n')
+            f.flush()
+            os.fsync(f.fileno())
+        s.sendall(request)
+        def exact(n):
+            data=b''
+            while len(data)<n:
+                part=s.recv(n-len(data))
+                if not part: raise ConnectionError('EOF')
+                data+=part
+            return data
+        header=exact(7)
+        tid,pid,length,uid=struct.unpack('>HHHB',header)
+        if (tid,pid,uid)!=(2,0,1) or not 2<=length<=254:
+            raise ValueError('MBAP invalid')
+        pdu=exact(length-1)
+        if header+pdu!=request:
+            raise ValueError('Réponse FC06 inattendue : '+pdu.hex())
+        print('Marche normale (registre 40=9) confirmée par FC06. Vérifier la vitesse et la consigne locale.',flush=True)
 def main():
     cfg=json.load(open('/data/options.json'))
     try:
         unlock_local_once(cfg)
+        enable_normal_run_once(cfg)
     except (OSError,ValueError) as e:
         print(f'Déverrouillage non confirmé : {e}. Aucune relance automatique après envoi.', flush=True)
     req=urllib.request.Request('http://supervisor/services/mqtt',headers={'Authorization':'Bearer '+os.environ['SUPERVISOR_TOKEN']})
@@ -77,11 +121,11 @@ def main():
         if reason.is_failure: return
         client.publish(BASE+'/availability','offline',qos=1,retain=True)
         for key,name,category in [('probe','Registre diagnostic 700','diagnostic'),('errors','Erreurs consécutives','diagnostic')]:
-            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.2'}}
+            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.3'}}
             if key=='probe': payload.update(availability_topic=BASE+'/availability',expire_after=60)
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
         for key,name,fn,reg,unit,scale,invalid in DIAG:
-            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'availability_topic':BASE+'/'+key+'/availability','expire_after':max(60,cfg['interval']*3),'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.2'}}
+            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'availability_topic':BASE+'/'+key+'/availability','expire_after':max(60,cfg['interval']*3),'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.3'}}
             if unit: payload['unit_of_measurement']=unit
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
     c.on_connect=connected;c.connect(broker['host'],broker['port']);c.loop_start()
