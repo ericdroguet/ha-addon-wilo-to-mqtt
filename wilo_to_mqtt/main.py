@@ -1,8 +1,9 @@
 import json, os, socket, struct, time, urllib.request
+from pathlib import Path
 import paho.mqtt.client as mqtt
 BASE='wilo/circuit_c'
 def read_register(host,port,unit,address,timeout=3):
-    # Only FC04 is implemented: no write path.
+    # Regular polling is FC04 only.
     request=struct.pack('>HHHBBHH',1,0,6,unit,4,address,1)
     def exact(sock,n):
         data=b''
@@ -19,8 +20,52 @@ def read_register(host,port,unit,address,timeout=3):
         if pdu[0]==132: raise ValueError(f'Modbus exception {pdu[1]}')
         if len(pdu)!=4 or pdu[:2]!=b'\x04\x02': raise ValueError('Invalid response')
         return struct.unpack('>H',pdu[2:])[0]
+def unlock_local_once(cfg):
+    """Explicit, single commissioning command. Never automatically retried."""
+    if not cfg.get('unlock_local_once', False):
+        return
+    if (cfg['host'], cfg['port'], cfg['unit'], cfg['offset']) != ('192.168.0.81', 502, 1, 0):
+        print('Déverrouillage refusé : cible différente de la Wilo validée', flush=True)
+        return
+    marker=Path('/data/manual_unlock_attempted')
+    if marker.exists():
+        print('Déverrouillage déjà tenté ; aucune réémission', flush=True)
+        return
+    # Confirm the existing input register and exact module software version 1.15.
+    if read_register(cfg['host'], cfg['port'], cfg['unit'], 700) != 271:
+        print('Déverrouillage refusé : version module différente de 1.15', flush=True)
+        return
+    # FC06, zero-based register 300 = 5, manual local menu. No other write.
+    request=struct.pack('>HHHBBHH', 2, 0, 6, 1, 6, 300, 5)
+    with socket.create_connection((cfg['host'],cfg['port']),3) as s:
+        s.settimeout(3)
+        # Persist before send: uncertain replies cannot cause a repeated write.
+        with marker.open('x') as f:
+            f.write('attempted\n')
+            f.flush()
+            os.fsync(f.fileno())
+        s.sendall(request)
+        def exact(n):
+            data=b''
+            while len(data)<n:
+                part=s.recv(n-len(data))
+                if not part: raise ConnectionError('EOF')
+                data+=part
+            return data
+        header=exact(7)
+        tid,pid,length,uid=struct.unpack('>HHHB',header)
+        if (tid,pid,uid)!=(2,0,1) or not 2<=length<=254:
+            raise ValueError('MBAP invalid')
+        pdu=exact(length-1)
+        if header+pdu!=request:
+            raise ValueError('Réponse FC06 inattendue : '+pdu.hex())
+        print('Commande locale MANUAL (registre 300=5) confirmée par FC06. Vérifier ON et consigne à la molette.',flush=True)
 def main():
     cfg=json.load(open('/data/options.json'))
+    try:
+        unlock_local_once(cfg)
+    except (OSError,ValueError) as e:
+        print(f'Déverrouillage non confirmé : {e}. Aucune relance automatique après envoi.', flush=True)
     req=urllib.request.Request('http://supervisor/services/mqtt',headers={'Authorization':'Bearer '+os.environ['SUPERVISOR_TOKEN']})
     broker=json.load(urllib.request.urlopen(req,timeout=10))['data']
     c=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id='wilo_circuit_c')
@@ -29,7 +74,7 @@ def main():
         if reason.is_failure: return
         client.publish(BASE+'/availability','offline',qos=1,retain=True)
         for key,name,category in [('probe','Registre diagnostic 700','diagnostic'),('errors','Erreurs consécutives','diagnostic')]:
-            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.0'}}
+            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.1'}}
             if key=='probe': payload.update(availability_topic=BASE+'/availability',expire_after=60)
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
     c.on_connect=connected;c.connect(broker['host'],broker['port']);c.loop_start()
