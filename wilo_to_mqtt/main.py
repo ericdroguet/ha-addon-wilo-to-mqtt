@@ -13,7 +13,6 @@ DIAG += [
     ("pump_status","Etat pompe détaillé brut",4,38,None,1,-1),
     ("energy","Energie électrique cumulée",4,3,"kWh",1,65535),
     ("hours","Heures fonctionnement",4,5,"h",10,65535),
-    ("voltage","Tension alimentation",4,52,"V",0.1,65535),
     ("rpm_max","Vitesse maximale",4,18,"rpm",1,65535),
     ("rpm_min","Vitesse minimale",4,19,"rpm",1,65535),
     ("head_max_c","Hauteur max pression constante",4,20,"m",0.1,65535),
@@ -37,14 +36,11 @@ DIAG += [
     ("temp_max_cfg","Limite température régulation max brute",3,45,None,1,65535),
     ("head_min_cfg","Consigne pression min brute",3,46,None,1,65535),
     ("head_max_cfg","Consigne pression max brute",3,47,None,1,65535),
-    ("bus_timeout","Délai bus brut",3,400,None,1,65535),
-    ("preset_duty","Consigne préréglée brute",3,401,None,1,32767),
-    ("preset_mode","Mode préréglé brut",3,402,None,1,255),
-    ("preset_command","Commande préréglée brute",3,403,None,1,-1),
-    ("preset_source","Source préréglée brute",3,404,None,1,255),
-    ("setpoint_source","Source consigne brute",3,415,None,1,255),
     ("heartbeat","Compteur vie module",4,500,None,1,4294967295),
-    ("vendor","Identifiant fabricant",4,702,None,1,-1)
+    ("hours_dp","Heures fonctionnement système",4,9,"h",10,65535),
+    ("pid_kp","PID Kp brut",3,408,None,1,32767),
+    ("pid_ti","PID Ti brut",3,409,None,1,32767),
+    ("pid_td","PID Td brut",3,410,None,1,32767),
 ]
 FAST = {'command','timer','effective','status','rpm','power','setpoint','mode','head','flow','water_temp','current','fault','error_type','pump_status'}
 def read_register(host,port,unit,address,timeout=3,function=4,count=1):
@@ -99,7 +95,7 @@ def main():
                 for key,name,fn,reg,unit,scale,invalid in DIAG:
                     if key not in FAST and not slow_due: continue
                     try:
-                        raw=read_register(cfg['host'],cfg['port'],cfg['unit'],reg+cfg['offset'],function=fn,count=2 if key in ('heartbeat','vendor') else 1)
+                        raw=read_register(cfg['host'],cfg['port'],cfg['unit'],reg+cfg['offset'],function=fn,count=2 if key=='heartbeat' else 1)
                         if raw==invalid or (key=='flow' and raw==9999): raise ValueError('Invalid sentinel')
                         if key in ('setpoint','setpoint_bus') and raw>=32768: raw-=65536
                         value=round(raw*scale-273.15,2) if key=='water_temp' else round(raw*scale,3)
