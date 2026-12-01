@@ -65,7 +65,8 @@ def read_register(host,port,unit,address,timeout=3,function=4,count=1):
 def mirror_local_settings_once(cfg):
     """Explicit, one-shot Wilo IF startup-memory synchronization.
     Wilo Automation, 2014-01-03, section 3.1, IF module 2097808.
-    Enter RESET (HR300=4), mirror IR400->HR1, IR402->HR40, IR10->HR42.
+    Enter RESET (HR300=4), store explicit nominal head in HR1, preserve HR40 and mirror IR10->HR42.
+    IR400 varies with duty point and is not a reliable nominal local setpoint.
     Keep RESET (local operation enabled; remote actuation blocked).
     """
     token = cfg.get('memorisation_id', 'off').strip()
@@ -110,16 +111,15 @@ def mirror_local_settings_once(cfg):
             raise ValueError(f'HR{reg}: verification apres ecriture en echec')
     try:
         expected = int(cfg.get('memorisation_consigne_brute', 0))
-        if not 1 <= expected <= 200:
-            raise ValueError('Consigne brute explicite requise (IR400, pas la hauteur reelle)')
+        if expected != 129 or read(4, 22) != 70:
+            raise ValueError('Maintenance limitee a 4,5 m nominal sur pompe 7 m (HR1=129)')
         def snapshot():
-            return (read(3, 300), read(4, 10), read(4, 400),
-                    read(4, 402), read(3, 40))
-        target = (4, 4, expected, 9, 9)
-        manual = (5, 4, expected, 9, 9)
+            return (read(3, 300), read(4, 10), read(4, 402), read(3, 40))
+        target = (4, 4, 9, 9)
+        manual = (5, 4, 9, 9)
         initial = snapshot()
         if initial not in (manual, target) or snapshot() != initial:
-            raise ValueError('Preconditions non remplies: MANUAL/RESET, delta-p-v, consigne confirmee, ON sans modification HR40')
+            raise ValueError('Preconditions non remplies: MANUAL/RESET, delta-p-v, ON sans modification HR40')
         before = (read(3, 1), read(3, 42))
         print(f'Memorisation: avant HR1={before[0]}, HR42={before[1]}; cible {expected}, 4; HR40=9 conserve', flush=True)
         if initial == manual:
@@ -148,11 +148,11 @@ def main():
         if reason.is_failure: return
         client.publish(BASE+'/availability','offline',qos=1,retain=True)
         for key,name,category in [('probe','Registre diagnostic 700','diagnostic'),('errors','Erreurs consécutives','diagnostic')]:
-            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.6'}}
+            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'entity_category':category,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.7'}}
             if key=='probe': payload.update(availability_topic=BASE+'/availability',expire_after=60)
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
         for key,name,fn,reg,unit,scale,invalid in DIAG:
-            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'availability_topic':BASE+'/'+key+'/availability','expire_after':max(90,cfg['interval']*4) if key in FAST else 600,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.6'}}
+            payload={'name':name,'unique_id':'wilo_c_'+key,'state_topic':BASE+'/'+key,'availability_topic':BASE+'/'+key+'/availability','expire_after':max(90,cfg['interval']*4) if key in FAST else 600,'device':{'identifiers':['wilo_circuit_c'],'name':'Wilo Circuit C','manufacturer':'Wilo'},'origin':{'name':'Wilo to MQTT','sw_version':'0.1.7'}}
             payload['entity_category']='diagnostic'
             if unit: payload['unit_of_measurement']=unit
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
