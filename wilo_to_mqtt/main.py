@@ -1,4 +1,7 @@
 import json, os, socket, struct, time, urllib.request
+from datetime import datetime, timezone
+from uuid import uuid4
+
 import paho.mqtt.client as mqtt
 BASE='wilo/circuit_c'
 # (key, name, function, register, unit, scale, invalid)
@@ -148,7 +151,10 @@ def mirror_local_settings_once(cfg):
         print(f'Memorisation interrompue (aucune relance automatique; HR300 et valeurs de demarrage eventuellement modifies; verifier ecran local): {e}', flush=True)
 
 def main():
-    cfg=json.load(open('/data/options.json'))
+    with open('/data/options.json') as options:
+        cfg=json.load(options)
+    flow_session = uuid4().hex
+    flow_sequence = 0
     mirror_local_settings_once(cfg)
     req=urllib.request.Request('http://supervisor/services/mqtt',headers={'Authorization':'Bearer '+os.environ['SUPERVISOR_TOKEN']})
     broker=json.load(urllib.request.urlopen(req,timeout=10))['data']
@@ -166,6 +172,17 @@ def main():
             payload['entity_category']='diagnostic'
             if unit: payload['unit_of_measurement']=unit
             client.publish('homeassistant/sensor/wilo_c/'+key+'/config',json.dumps(payload),qos=1,retain=True)
+            if key == 'flow':
+                proof_config = {
+                    'name': 'Preuve de débit', 'unique_id': 'wilo_c_flow_proof',
+                    'default_entity_id': 'sensor.wilo_circuit_c_preuve_debit',
+                    'state_topic': BASE+'/flow_proof', 'qos': 1,
+                    'availability_topic': payload['availability_topic'],
+                    'expire_after': payload['expire_after'], 'entity_category': 'diagnostic',
+                    'device': payload['device'], 'origin': payload['origin'],
+                }
+                client.publish('homeassistant/sensor/wilo_c/flow_proof/config',
+                               json.dumps(proof_config), qos=1, retain=True)
     c.on_connect=connected;c.connect(broker['host'],broker['port']);c.loop_start()
     errors=0
     next_slow=0
@@ -184,10 +201,18 @@ def main():
                     try:
                         raw=read_register(cfg['host'],cfg['port'],cfg['unit'],reg+cfg['offset'],function=fn,count=2 if key=='heartbeat' else 1)
                         if raw==invalid or (key=='flow' and raw==9999): raise ValueError('Invalid sentinel')
+                        if key == 'flow':
+                            acquired_at = datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+                            flow_sequence += 1
                         if key in ('setpoint','setpoint_bus') and raw>=32768: raw-=65536
                         value=round(raw*scale-273.15,2) if key=='water_temp' else round(raw*scale,3)
                         c.publish(BASE+'/'+key,str(value),qos=1)
                         c.publish(BASE+'/'+key+'/availability','online',qos=1,retain=True)
+                        if key == 'flow':
+                            proof = {'value': value, 'acquired_at': acquired_at,
+                                     'session': flow_session, 'sequence': flow_sequence}
+                            c.publish(BASE+'/flow_proof', json.dumps(proof, separators=(',', ':')),
+                                      qos=1, retain=False)
                     except (OSError,ValueError) as e:
                         c.publish(BASE+'/'+key+'/availability','offline',qos=1,retain=True)
                         print(f'{key} FC{fn} register {reg}: {e}',flush=True)
