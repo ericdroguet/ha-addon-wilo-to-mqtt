@@ -3,6 +3,7 @@ import json
 import socket
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -196,6 +197,10 @@ class FlowProofTest(unittest.TestCase):
         broker = simulate([0])
         discovery = {topic: json.loads(payload) for topic, payload, _, _ in broker.published
                      if topic.endswith('/config')}
+        manifest = Path(__file__).with_name('config.yaml').read_text(encoding='utf-8')
+        version_line, = (line for line in manifest.splitlines() if line.startswith('version:'))
+        version = version_line.split(':', 1)[1].strip().strip("'\"")
+        self.assertEqual({sensor['origin']['sw_version'] for sensor in discovery.values()}, {version})
         cfg = discovery[CONFIG]
         flow = discovery['homeassistant/sensor/wilo_c/flow/config']
         self.assertEqual(cfg['availability_topic'], main.BASE+'/flow/availability')
